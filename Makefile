@@ -1,4 +1,4 @@
-.PHONY: test demo bench fault-replay serve
+.PHONY: test demo bench fault-replay snapshot-demo snapshot-bench serve
 
 PYTHONPATH ?= src
 
@@ -13,6 +13,12 @@ bench:
 
 fault-replay:
 	PYTHONPATH=$(PYTHONPATH) python3 -m boxvan_salvage_eval.cli fault-replay
+
+snapshot-demo:
+	PYTHONPATH=$(PYTHONPATH) python3 -m boxvan_salvage_eval.cli snapshot-demo
+
+snapshot-bench:
+	PYTHONPATH=$(PYTHONPATH) python3 -m boxvan_salvage_eval.cli snapshot-bench --shards 10000
 
 serve:
 	PYTHONPATH=$(PYTHONPATH) python3 -m boxvan_salvage_eval.cli serve --host 0.0.0.0 --port 8000

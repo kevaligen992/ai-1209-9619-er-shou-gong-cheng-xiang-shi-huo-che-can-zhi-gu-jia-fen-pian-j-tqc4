@@ -14,6 +14,7 @@ from boxvan_salvage_eval.lot_parity_bench.service import LotParityBenchRunner
 from boxvan_salvage_eval.mileage_skew_gate.service import MileageSkewGate
 from boxvan_salvage_eval.odometer_pad_mask.service import OdometerPadScaler
 from boxvan_salvage_eval.salvage_shard_fold.service import SalvageShardFolder
+from boxvan_salvage_eval.snapshot_replay import COHORT_REGION, CumulativeSnapshotEngine
 
 
 def load_defaults_config(config_path: Optional[str] = None) -> Dict[str, Any]:
@@ -41,6 +42,7 @@ def load_defaults_config(config_path: Optional[str] = None) -> Dict[str, Any]:
             "max_monthly_km": 18000.0,
             "variance_epsilon": 1e-12,
         },
+        "snapshot": {"cohort_scope": "region", "perf_shards": 10000},
         "server": {"host": "0.0.0.0", "port": 8000},
     }
 
@@ -52,6 +54,11 @@ class SalvageEvaluationCoordinator:
         self._cfg = load_defaults_config(config_path)
         rule_cfg = self._cfg["default_rule"]
         ingest_cfg = self._cfg["ingest"]
+        snapshot_cfg = self._cfg.get("snapshot", {}) or {}
+
+        self._db_path = db_path
+        self._snapshot_cohort_scope = str(snapshot_cfg.get("cohort_scope", COHORT_REGION))
+        self._snapshot_engine: Optional[CumulativeSnapshotEngine] = None
 
         self._ledger = AuctionWalLedger(db_path=db_path)
         default_rule = DepreciationRule(
@@ -79,7 +86,26 @@ class SalvageEvaluationCoordinator:
 
     def close(self) -> None:
         """Release SQLite WAL resources."""
+        if self._snapshot_engine is not None:
+            self._snapshot_engine.close()
+            self._snapshot_engine = None
         self._ledger.close()
+
+    def get_snapshot_engine(self) -> CumulativeSnapshotEngine:
+        """Lazily create the impact-scoped cumulative snapshot engine.
+
+        The engine uses the same SQLite file as the WAL ledger when a file path is
+        configured (separate tables) and starts from the currently active rule.
+        """
+        if self._snapshot_engine is None:
+            active_rule, active_rev = self._ledger.get_active_rule()
+            self._snapshot_engine = CumulativeSnapshotEngine(
+                db_path=self._db_path,
+                rule=active_rule,
+                cohort_scope=self._snapshot_cohort_scope,
+            )
+            self._snapshot_engine._lock_rev = int(active_rev)  # noqa: SLF001
+        return self._snapshot_engine
 
     def health_status(self) -> Dict[str, Any]:
         """Return runtime status for health checks."""
@@ -107,6 +133,8 @@ class SalvageEvaluationCoordinator:
         """Publish a new rule version and align the in-memory accumulator."""
         new_rev = self._ledger.publish_rule(rule, expected_lock_rev=expected_lock_rev)
         self._accum.reset_for_rule(rule, lock_rev=new_rev)
+        if self._snapshot_engine is not None:
+            self._snapshot_engine.apply_rule_change(rule, lock_rev=new_rev)
         return new_rev
 
     def rollback_rule(self, target_version: str, expected_lock_rev: int) -> Dict[str, Any]:
@@ -114,6 +142,8 @@ class SalvageEvaluationCoordinator:
         receipt = self._ledger.rollback_rule(target_version, expected_lock_rev=expected_lock_rev)
         active_rule, lock_rev = self._ledger.get_active_rule()
         self._accum.reset_for_rule(active_rule, lock_rev=lock_rev)
+        if self._snapshot_engine is not None:
+            self._snapshot_engine.apply_rule_change(active_rule, lock_rev=lock_rev)
         return asdict(receipt)
 
     def retract_shard(self, shard_id: str, expected_lock_rev: int) -> Dict[str, Any]:

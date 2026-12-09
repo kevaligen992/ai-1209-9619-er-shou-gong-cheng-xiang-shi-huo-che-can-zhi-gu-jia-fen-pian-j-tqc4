@@ -29,6 +29,7 @@ PYTHONPATH=src python3 -m boxvan_salvage_eval.cli serve --host 0.0.0.0 --port 80
 - **极端数值稳定护栏**：提供大偏移锚点移位方差、常量/空桶零除保护、以及最大对数偏移稳定的排序概率归一化，防止溢流或相消误差。
 - **调表异常门控与陈旧状态隔离**：对疑似里程回拨的异常车辆执行平滑衰减而不污染同车龄队列分布，并对过期折旧参数版本实施硬栅栏拦截。
 - **SQLite WAL 账本与版本回滚**：基于 `PRAGMA journal_mode=WAL` 与 `BEGIN IMMEDIATE` 乐观锁实现幂等去重、迟到分片撤回重算，以及折旧规则版本回滚的跨模块联动隔离。
+- **影响范围增量累计快照 (`snapshot_replay`)**：撤单/补录只变更目标片区目录，系统经显式依赖 DAG 闭包判定实际重算范围并写 `scope_audits` 留痕；未受影响分片复用有序归约缓存，每次操作仍重跑全局跨区排序归并，交付与整批重核逐定点一致的不可变累计快照。片区发布版本仅在其局部产物指纹变化时递增（不再连带翻新其他片区），跨区名次变化由全局切片指纹审计；事件日志支持任意历史快照复现与快照回退（回退本身追加新版本）。万条分片下作用域路径耗时与峰值内存 ≤ 整批重核的 2 倍（`snapshot-bench` 实测默认片区模式时间比 ≈0.5、内存比 ≈0.9）。
 
 ## 目录结构
 
@@ -44,9 +45,10 @@ src/boxvan_salvage_eval/
   mileage_skew_gate/                    调表异常衰减门控与折旧版本一致性栅栏
   auction_wal_db/                       SQLite WAL 规则账本、乐观锁与撤回回滚引擎
   lot_parity_bench/                     乱序/分片一致性校验与内存/吞吐基准探针
+  snapshot_replay/                      影响范围判定、增量累计快照、审计留痕与事件回放
   coordinator.py                        端到端估价与规则版本协同编排器
   http_api.py                           标准库 ThreadingHTTPServer 诊断与估价服务
-  cli.py                                命令行入口（demo / bench / fault-replay / serve）
+  cli.py                                命令行入口（demo / bench / fault-replay / snapshot-demo / snapshot-bench / serve）
 tests/                                  全模块独立单元测试与 CLI/HTTP 集成测试
 ```
 
@@ -64,6 +66,12 @@ PYTHONPATH=src python3 -m boxvan_salvage_eval.cli bench --items 500
 
 # 运行并发冲突、迟到分片撤回与版本回滚故障重放
 PYTHONPATH=src python3 -m boxvan_salvage_eval.cli fault-replay
+
+# 撤单/补录影响范围 + 累计快照一致性 + 历史复现叙事演示（全部断言通过返回 0）
+PYTHONPATH=src python3 -m boxvan_salvage_eval.cli snapshot-demo
+
+# 万条分片下作用域增量 vs 整批重核的耗时/峰值内存 2 倍门限基准
+PYTHONPATH=src python3 -m boxvan_salvage_eval.cli snapshot-bench --shards 10000
 
 # 启动 HTTP 服务（容器内端口 8000，宿主机映射 18378）
 PYTHONPATH=src python3 -m boxvan_salvage_eval.cli serve --host 0.0.0.0 --port 8000

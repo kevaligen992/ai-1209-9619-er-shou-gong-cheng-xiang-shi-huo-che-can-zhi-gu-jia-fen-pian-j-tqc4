@@ -12,6 +12,7 @@ from boxvan_salvage_eval.coordinator import SalvageEvaluationCoordinator
 from boxvan_salvage_eval.fleet_lot_ingest.contracts import AuctionLotRecord
 from boxvan_salvage_eval.http_api import create_http_server
 from boxvan_salvage_eval.lot_parity_bench.service import LotParityBenchRunner
+from boxvan_salvage_eval.snapshot_replay import run_snapshot_demo, run_snapshot_perf_bench
 
 
 def run_demo_workflow(db_path: str = ":memory:") -> Dict[str, Any]:
@@ -63,6 +64,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("fault-replay", help="Replay lock conflict, retraction, rollback, and skew faults")
 
+    p_snap_demo = sub.add_parser(
+        "snapshot-demo",
+        help="Run withdraw/backfill impact-scope snapshot, rollback, and history replay narrative",
+    )
+    p_snap_demo.add_argument("--db-path", default=":memory:", help="SQLite path for the snapshot ledger")
+
+    p_snap_bench = sub.add_parser(
+        "snapshot-bench",
+        help="Benchmark scoped snapshot delivery vs full recompute at 10k shards (2x budget)",
+    )
+    p_snap_bench.add_argument("--shards", type=int, default=10_000, help="Number of distinct shards")
+    p_snap_bench.add_argument("--lots-per-shard", type=int, default=1, help="Lots generated per shard")
+    p_snap_bench.add_argument("--regions", type=int, default=8, help="Number of regional 片区")
+    p_snap_bench.add_argument("--seed", type=int, default=2611, help="Deterministic generator seed")
+    p_snap_bench.add_argument(
+        "--op", choices=("withdraw", "backfill"), default="withdraw", help="Mutation to benchmark"
+    )
+    p_snap_bench.add_argument(
+        "--cohort-scope", choices=("shard", "region", "global"), default="region", help="Cohort stats scope"
+    )
+
+    # Grouped alternative: `boxvan-eval snapshot demo|bench ...`
+    p_snapshot = sub.add_parser("snapshot", help="Impact-scoped cumulative snapshot operations")
+    snap_sub = p_snapshot.add_subparsers(dest="snapshot_action", required=True)
+    p_snap_group_demo = snap_sub.add_parser("demo", help="Run the snapshot impact/rollback/replay narrative")
+    p_snap_group_demo.add_argument("--db-path", default=":memory:", help="SQLite path for the snapshot ledger")
+    p_snap_group_bench = snap_sub.add_parser("bench", help="10k-shard scoped-vs-full 2x budget bench")
+    p_snap_group_bench.add_argument("--shards", type=int, default=10_000)
+    p_snap_group_bench.add_argument("--lots-per-shard", type=int, default=1)
+    p_snap_group_bench.add_argument("--regions", type=int, default=8)
+    p_snap_group_bench.add_argument("--seed", type=int, default=2611)
+    p_snap_group_bench.add_argument("--op", choices=("withdraw", "backfill"), default="withdraw")
+    p_snap_group_bench.add_argument(
+        "--cohort-scope", choices=("shard", "region", "global"), default="region"
+    )
+
     p_serve = sub.add_parser("serve", help="Start stdlib ThreadingHTTPServer API")
     p_serve.add_argument("--host", default="0.0.0.0", help="Bind host")
     p_serve.add_argument("--port", type=int, default=8000, help="Bind port")
@@ -94,6 +131,39 @@ def main(argv: Optional[List[str]] = None) -> int:
         report = runner.run_fault_replay()
         print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
         return 0 if report.all_passed else 1
+
+    if args.command == "snapshot-demo":
+        report = run_snapshot_demo(db_path=args.db_path)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("all_checks_passed") else 1
+
+    if args.command == "snapshot-bench":
+        report = run_snapshot_perf_bench(
+            num_shards=args.shards,
+            lots_per_shard=args.lots_per_shard,
+            num_regions=args.regions,
+            seed=args.seed,
+            op_type="BACKFILL" if args.op == "backfill" else "WITHDRAW",
+            cohort_scope=args.cohort_scope,
+        )
+        print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
+        return 0 if report.passed_two_x and report.digest_matched else 1
+
+    if args.command == "snapshot":
+        if args.snapshot_action == "demo":
+            report = run_snapshot_demo(db_path=args.db_path)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report.get("all_checks_passed") else 1
+        report = run_snapshot_perf_bench(
+            num_shards=args.shards,
+            lots_per_shard=args.lots_per_shard,
+            num_regions=args.regions,
+            seed=args.seed,
+            op_type="BACKFILL" if args.op == "backfill" else "WITHDRAW",
+            cohort_scope=args.cohort_scope,
+        )
+        print(json.dumps(asdict(report), ensure_ascii=False, indent=2))
+        return 0 if report.passed_two_x and report.digest_matched else 1
 
     if args.command == "serve":
         server, coord, _ = create_http_server(host=args.host, port=args.port, db_path=args.db_path)

@@ -15,3 +15,12 @@ PYTHONPATH=src python3 -m pytest -q
 ```
 
 请优先使用仓库自带的 CLI 子命令（如 `demo`/`run`、`bench`、`fuzz`/`fault-replay`）进行终端探测、压测与对抗验证；启动服务时直接沿用 README 里的本地命令，去掉 `docker compose exec -T app`。
+
+影响范围增量快照能力的本地探测：
+
+```sh
+PYTHONPATH=src python3 -m boxvan_salvage_eval.cli snapshot-demo      # 撤单/补录/回退/历史复现全断言
+PYTHONPATH=src python3 -m boxvan_salvage_eval.cli snapshot-bench --shards 10000  # 2 倍耗时/内存门限
+```
+
+新增测试位于 `tests/test_snapshot_replay.py`（含万条分片门限用例，可用 `BOXVAN_FULL_PERF=0` 跳过）。
